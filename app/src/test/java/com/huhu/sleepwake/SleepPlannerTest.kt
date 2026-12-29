@@ -160,6 +160,42 @@ class SleepPlannerTest {
         assertEquals(23, s.hour)
     }
 
+    @Test fun autoArmIsThirtyMinutesBeforeEarliestTonight() {
+        val cfg = AppConfig(earliestHour = 23, earliestMinute = 0, autoNightly = true)
+        val now = java.time.ZonedDateTime.of(2026, 12, 29, 22, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val at = AutoArm.nextAutoArmAt(now, cfg, zone)
+        val z = java.time.Instant.ofEpochMilli(at).atZone(zone)
+        assertEquals(29, z.dayOfMonth)
+        assertEquals(22, z.hour)
+        assertEquals(30, z.minute)
+        assertEquals("22:30", AutoArm.clock(cfg))
+    }
+
+    @Test fun autoArmRollsToTomorrowAfterAutoArmTime() {
+        val cfg = AppConfig(earliestHour = 23, earliestMinute = 0, autoNightly = true)
+        val now = java.time.ZonedDateTime.of(2026, 12, 29, 22, 31, 0, 0, zone).toInstant().toEpochMilli()
+        val z = java.time.Instant.ofEpochMilli(AutoArm.nextAutoArmAt(now, cfg, zone)).atZone(zone)
+        assertEquals(30, z.dayOfMonth)
+        assertEquals(22, z.hour)
+        assertEquals(30, z.minute)
+    }
+
+    @Test fun autoArmHandlesEarliestAfterMidnight() {
+        // earliest 00:10 -> auto-arm 23:40 of the previous calendar day.
+        val cfg = AppConfig(earliestHour = 0, earliestMinute = 10, autoNightly = true)
+        val noon = java.time.ZonedDateTime.of(2026, 12, 29, 12, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val z1 = java.time.Instant.ofEpochMilli(AutoArm.nextAutoArmAt(noon, cfg, zone)).atZone(zone)
+        assertEquals(29, z1.dayOfMonth)
+        assertEquals(23, z1.hour)
+        assertEquals(40, z1.minute)
+        // 23:50 is already past today's 23:40 auto-arm -> tomorrow 23:40.
+        val late = java.time.ZonedDateTime.of(2026, 12, 29, 23, 50, 0, 0, zone).toInstant().toEpochMilli()
+        val z2 = java.time.Instant.ofEpochMilli(AutoArm.nextAutoArmAt(late, cfg, zone)).atZone(zone)
+        assertEquals(30, z2.dayOfMonth)
+        assertEquals(23, z2.hour)
+        assertEquals(40, z2.minute)
+    }
+
     @Test fun windowWithEarliestAfterMidnightStaysSameMorning() {
         // 00:30 -> 09:00 same day, armed at 00:10.
         val now = java.time.ZonedDateTime.of(2026, 12, 29, 0, 10, 0, 0, zone).toInstant().toEpochMilli()

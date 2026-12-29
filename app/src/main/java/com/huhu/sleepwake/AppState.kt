@@ -16,6 +16,7 @@ data class AppConfig(
     val latestMinute: Int = 0,
     val confirmMin: Int = 10,
     val latencyMin: Int = 10,
+    val autoNightly: Boolean = true,
 )
 
 data class BandInfo(
@@ -167,7 +168,7 @@ object AppState {
         .put("durationMin", c.durationMin)
         .put("earliestHour", c.earliestHour).put("earliestMinute", c.earliestMinute)
         .put("latestHour", c.latestHour).put("latestMinute", c.latestMinute)
-        .put("confirmMin", c.confirmMin).put("latencyMin", c.latencyMin)
+        .put("confirmMin", c.confirmMin).put("latencyMin", c.latencyMin).put("autoNightly", c.autoNightly)
 
     private fun readConfig(raw: String?): AppConfig = runCatching {
         val o = JSONObject(raw ?: return@runCatching AppConfig())
@@ -179,6 +180,7 @@ object AppState {
             latestMinute = o.optInt("latestMinute", 0).coerceIn(0, 59),
             confirmMin = o.optInt("confirmMin", 10).coerceIn(3, 30),
             latencyMin = o.optInt("latencyMin", 10).coerceIn(0, 30),
+            autoNightly = o.optBoolean("autoNightly", true),
         )
     }.getOrDefault(AppConfig())
 

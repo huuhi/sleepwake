@@ -34,6 +34,7 @@ class SleepWakeService : Service() {
         const val ACTION_STOP = "com.huhu.sleepwake.STOP"
         const val ACTION_TEST = "com.huhu.sleepwake.TEST"
         const val ACTION_DETECT = "com.huhu.sleepwake.DETECT"
+        const val ACTION_AUTO_ARM = "com.huhu.sleepwake.AUTO_ARM"
         private const val CHANNEL_SERVICE = "sleepwake_service_v2"
         private const val NOTIF_SERVICE = 1001
 
@@ -43,6 +44,10 @@ class SleepWakeService : Service() {
 
         fun startDetection(ctx: Context) {
             ctx.startForegroundService(Intent(ctx, SleepWakeService::class.java).setAction(ACTION_DETECT))
+        }
+
+        fun startAutoArm(ctx: Context) {
+            ctx.startForegroundService(Intent(ctx, SleepWakeService::class.java).setAction(ACTION_AUTO_ARM))
         }
 
         fun test(ctx: Context) {
@@ -93,7 +98,12 @@ class SleepWakeService : Service() {
             ACTION_START -> {
                 promote("准备今晚…")
                 mainJob?.cancel()
-                mainJob = scope.launch { beginSession() }
+                mainJob = scope.launch { beginSession(fromAuto = false) }
+            }
+            ACTION_AUTO_ARM -> {
+                promote("自动安排今晚…")
+                mainJob?.cancel()
+                mainJob = scope.launch { autoArmSession() }
             }
             ACTION_DETECT -> {
                 promote("正在检测入睡…")
@@ -202,7 +212,27 @@ class SleepWakeService : Service() {
 
     // ------------------------------------------------------------------ arm tonight
 
-    private suspend fun beginSession() {
+    /** Entry point for the nightly 30-min-before-earliest alarm. */
+    private suspend fun autoArmSession() {
+        val cfg = AppState.config.value
+        if (!cfg.autoNightly) {
+            AppState.log("每晚自动已关闭，跳过")
+            AutoArm.cancel(this)
+            stopSelfSafely()
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (AutoArm.isActiveSession(AppState.session.value, now)) {
+            AppState.log("每晚自动：今晚已经安排过，跳过")
+            AutoArm.scheduleNext(this)
+            stopSelfSafely()
+            return
+        }
+        AppState.log("每晚自动：开始安排今晚")
+        beginSession(fromAuto = true)
+    }
+
+    private suspend fun beginSession(fromAuto: Boolean) {
         val cfg = AppState.config.value
         val now = System.currentTimeMillis()
         if (!AlarmScheduler.canScheduleExact(this)) {
@@ -247,11 +277,13 @@ class SleepWakeService : Service() {
             )
             AppState.log("时间窗不足：${TimeLogic.formatClock(w.detectStartAt)}–${TimeLogic.formatClock(w.latestWakeAt)} 装不下 ${StatusText.formatHours(cfg.durationMin)}，不再检测；保底 ${TimeLogic.formatClock(w.latestWakeAt)}")
             AppState.log("手机保底闹钟已设：${TimeLogic.formatDateTime(w.latestWakeAt)}")
+            AutoArm.scheduleNext(this, skipUpcoming = !fromAuto)
             updateNotification()
             stopSelfSafely()
             return
         }
         AppState.saveSession(snap)
+        AutoArm.scheduleNext(this, skipUpcoming = !fromAuto)
         AppState.log("手机保底闹钟已设：${TimeLogic.formatDateTime(w.latestWakeAt)}")
         if (w.detectStartAt > now + 2_000) {
             val ok = runCatching { AlarmScheduler.scheduleDetectionStart(this, w.detectStartAt) }.isSuccess
@@ -488,6 +520,8 @@ class SleepWakeService : Service() {
             }
             AppState.log("已结束今晚会话")
         }
+        // Ended before the next auto-arm time -> do not immediately re-arm for the same night.
+        AutoArm.scheduleNext(this, skipUpcoming = true)
     }
 
     private suspend fun cleanupBandFresh(kind: String, id: Int): Boolean {
@@ -520,6 +554,7 @@ class SleepWakeService : Service() {
     private fun failStart(message: String) {
         AppState.log("启动失败：$message")
         AppState.saveSession(SessionSnapshot(running = false, phase = Phase.ERROR, finishedAt = System.currentTimeMillis(), endNote = message))
+        AutoArm.scheduleNext(this)
         updateNotification()
         stopSelfSafely()
     }

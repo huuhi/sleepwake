@@ -10,6 +10,10 @@ import android.content.Intent
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val kind = intent.getStringExtra(AlarmScheduler.EXTRA_KIND) ?: AlarmScheduler.KIND_SAFETY
+        if (kind == AlarmScheduler.KIND_AUTO_ARM) {
+            SleepWakeService.startAutoArm(context)
+            return
+        }
         if (kind == AlarmScheduler.KIND_DETECT) {
             // The earliest-time alarm: only starts the short phone-sensor detection window.
             SleepWakeService.startDetection(context)

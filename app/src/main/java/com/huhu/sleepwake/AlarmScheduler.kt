@@ -16,6 +16,8 @@ object AlarmScheduler {
     const val REQ_SAFETY = 1001
     const val REQ_DIRECT = 1002 // phone alarm at the target time when the band write fails
     const val REQ_SNOOZE = 1003
+    const val REQ_AUTO_ARM = 1004
+    const val KIND_AUTO_ARM = "auto_arm"
     const val KIND_DETECT = "detect"
     const val KIND_SAFETY = "safety"
     const val KIND_DIRECT = "direct"
@@ -58,6 +60,20 @@ object AlarmScheduler {
         }
         val operation = PendingIntent.getBroadcast(
             ctx, REQ_DETECT, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, operation)
+    }
+
+    /** Exact, doze-safe wakeup for the nightly auto-arm receiver (30 minutes before earliest). */
+    fun scheduleAutoArm(ctx: Context, triggerAt: Long) {
+        val am = ctx.getSystemService(AlarmManager::class.java) ?: return
+        val intent = Intent(ctx, AlarmReceiver::class.java).apply {
+            putExtra(EXTRA_KIND, KIND_AUTO_ARM)
+            putExtra(EXTRA_TARGET, triggerAt)
+        }
+        val operation = PendingIntent.getBroadcast(
+            ctx, REQ_AUTO_ARM, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, operation)

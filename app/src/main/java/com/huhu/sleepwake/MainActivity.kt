@@ -47,6 +47,7 @@ class MainActivity : Activity() {
     private lateinit var cardSetup: LinearLayout
     private lateinit var cardRunning: LinearLayout
     private lateinit var tvDuration: TextView
+    private lateinit var tvAutoNightly: TextView
     private lateinit var tvEarliest: TextView
     private lateinit var tvLatest: TextView
     private lateinit var tvDetectLatency: TextView
@@ -93,6 +94,7 @@ class MainActivity : Activity() {
         super.onResume()
         resumed = true
         autoFinishStale()
+        AutoArm.scheduleNext(this)
         render()
         ticker.post(tick)
     }
@@ -224,6 +226,10 @@ class MainActivity : Activity() {
         tvEarliest = earliestValue
         cardSetup.addView(earliestRow)
 
+        val (autoRow, autoValue) = settingRow("每晚自动") { toggleAutoNightly() }
+        tvAutoNightly = autoValue
+        cardSetup.addView(autoRow)
+
         val (latestRow, latestValue) = settingRow("最晚起床") { pickLatestTime() }
         tvLatest = latestValue
         cardSetup.addView(latestRow)
@@ -339,6 +345,8 @@ class MainActivity : Activity() {
 
         tvDuration.text = StatusText.formatHours(cfg.durationMin)
         tvEarliest.text = "%02d:%02d  ›".format(cfg.earliestHour, cfg.earliestMinute)
+        tvAutoNightly.text = if (cfg.autoNightly) "已开启 · ${AutoArm.clock(cfg)}  ›" else "已关闭  ›"
+        tvAutoNightly.setTextColor(if (cfg.autoNightly) Palette.gold else Palette.faint)
         tvLatest.text = "%02d:%02d  ›".format(cfg.latestHour, cfg.latestMinute)
         tvDetectLatency.text = "${cfg.confirmMin} 分 / +${cfg.latencyMin} 分  ›"
 
@@ -417,6 +425,24 @@ class MainActivity : Activity() {
         AppState.saveConfig(transform(AppState.config.value))
     }
 
+    private fun toggleAutoNightly() {
+        if (AppState.session.value.running) {
+            toast("今晚进行中，先结束再改每晚自动")
+            return
+        }
+        val turnOn = !AppState.config.value.autoNightly
+        updateConfig { it.copy(autoNightly = turnOn) }
+        if (turnOn) {
+            AutoArm.scheduleNext(this)
+            AppState.log("每晚自动已开启：每天 ${AutoArm.clock(AppState.config.value)} 自动安排")
+            toast("已开启：每天 ${AutoArm.clock(AppState.config.value)} 自动安排，不用每天点")
+        } else {
+            AutoArm.cancel(this)
+            AppState.log("每晚自动已关闭")
+            toast("已关闭每晚自动")
+        }
+    }
+
     private fun openGuide() {
         startActivity(Intent(this, PermissionGuideActivity::class.java))
     }
@@ -478,7 +504,7 @@ class MainActivity : Activity() {
             box.addView(body(text, 13f, Palette.muted, 1.45f))
             box.addView(space(14))
         }
-        section("怎么用", "1. 点“开始今晚”。最早检测时间之前不检测、不运行。\n2. 到点后熄屏、别放音乐、别动手机，连续安静 10 分钟确认入睡。\n3. 确认后自动写手环闹钟并退出；手环到点震动，最晚时间手机保底。\n4. 手环写入失败时，自动改成手机在目标时间直接响。")
+        section("怎么用", "1. “每晚自动”开启后，每天会在最早检测前 30 分钟自动排好，不需要每天点“开始今晚”。\n2. 想跳过某晚：在检测开始前打开 App 点“结束今晚”，或临时关掉“每晚自动”。\n3. 到最早检测时间后熄屏、别放音乐、别动手机，连续安静 10 分钟确认入睡。\n4. 确认后自动写手环闹钟并退出；手环到点震动，最晚时间手机保底。手环写入失败时自动改成手机在目标时间直接响。")
         section("后台和通知", "不需要整晚后台。只有最早时间之后检测的 10–20 分钟会运行服务并写手环；写完即退出。\n检测期间的通知已静音、不振动、锁屏隐藏；Android 不允许前台服务完全没有通知。")
         section("误差", "相对放下手机的时刻约晚 0–1.2 分钟（5 秒采样 + 分钟向上取整）。\n真正误差取决于放下手机后多久睡着：默认按 +10 分钟估算，可在“确认 / 延迟”里改。")
         section("限制", "• 熄屏放床头、你在床上看书不动，也会被当成安静。\n• 亮屏、放音乐、明显移动会让确认清零重来。\n• 小米运动健康占用蓝牙时手环会写失败，自动退回手机直接响。\n• 第一晚请另留一个普通闹钟。0.2.1 还没有真机整晚验证。")
