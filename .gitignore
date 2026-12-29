@@ -1,0 +1,8 @@
+.gradle/
+.kotlin/
+.work/
+.workbuddy/
+local.properties
+**/build/
+*.iml
+.idea/
