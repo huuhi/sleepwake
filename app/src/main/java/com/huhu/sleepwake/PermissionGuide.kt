@@ -31,12 +31,13 @@ object PermissionGuide {
         val pm = ctx.packageManager
         fun granted(p: String) = pm.checkPermission(p, ctx.packageName) == PackageManager.PERMISSION_GRANTED
         val nearbyOk = granted(Manifest.permission.BLUETOOTH_CONNECT)
-        val notifyOk = Build.VERSION.SDK_INT < 33 || granted(Manifest.permission.POST_NOTIFICATIONS)
+        val notifyOk = (Build.VERSION.SDK_INT < 33 || granted(Manifest.permission.POST_NOTIFICATIONS)) &&
+            notificationsEnabled(ctx) && alarmChannelEnabled(ctx)
         val power = ctx.getSystemService(PowerManager::class.java)
         val batteryOk = power?.isIgnoringBatteryOptimizations(ctx.packageName) == true
         return listOf(
             GuideItem(GuideStep.NEARBY, "附近设备", "用来连接手环", if (nearbyOk) GuideStatus.OK else GuideStatus.MISSING),
-            GuideItem(GuideStep.NOTIFY, "通知", "响铃与检测提示", if (notifyOk) GuideStatus.OK else GuideStatus.MISSING),
+            GuideItem(GuideStep.NOTIFY, "通知", "响铃通知与检测提示（含“起床闹钟”渠道）", if (notifyOk) GuideStatus.OK else GuideStatus.MISSING),
             GuideItem(GuideStep.BATTERY, "忽略电池优化", "避免夜间被系统限制", if (batteryOk) GuideStatus.OK else GuideStatus.MISSING),
             GuideItem(GuideStep.EXACT, "精确闹钟", "到点拉起检测与保底", if (canScheduleExact(ctx)) GuideStatus.OK else GuideStatus.MISSING),
             GuideItem(GuideStep.FULLSCREEN, "全屏闹钟通知", "锁屏时弹出响铃页", if (canUseFullScreen(ctx)) GuideStatus.OK else GuideStatus.MISSING),
@@ -61,6 +62,16 @@ object PermissionGuide {
             missing.add(Manifest.permission.POST_NOTIFICATIONS)
         }
         return missing.toTypedArray()
+    }
+
+    fun notificationsEnabled(ctx: Context): Boolean =
+        ctx.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() == true
+
+    /** The alarm notification channel must exist and not be blocked by the user. */
+    fun alarmChannelEnabled(ctx: Context): Boolean {
+        val nm = ctx.getSystemService(NotificationManager::class.java) ?: return false
+        val ch = nm.getNotificationChannel(AlarmScheduler.CHANNEL_ALARM) ?: return true
+        return ch.importance != NotificationManager.IMPORTANCE_NONE
     }
 
     fun canScheduleExact(ctx: Context): Boolean {
@@ -110,5 +121,22 @@ object PermissionGuide {
         val i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}"))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return runCatching { ctx.startActivity(i) }.isSuccess
+    }
+
+    fun openNotifySettings(ctx: Context): Boolean {
+        val i = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { ctx.startActivity(i) }.isSuccess) return true
+        return openAppDetails(ctx)
+    }
+
+    fun openAlarmChannel(ctx: Context): Boolean {
+        val i = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+            .putExtra(Settings.EXTRA_CHANNEL_ID, AlarmScheduler.CHANNEL_ALARM)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { ctx.startActivity(i) }.isSuccess) return true
+        return openNotifySettings(ctx)
     }
 }

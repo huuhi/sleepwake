@@ -1,19 +1,11 @@
 package com.huhu.sleepwake
 
 import android.app.Activity
-import android.app.NotificationManager
-import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.media.AudioAttributes
-import android.media.AudioManager
-import android.media.MediaPlayer
 import android.os.Build
 import android.os.Bundle
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -21,14 +13,11 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import java.time.Instant
 import java.time.ZoneId
 
+/** Ringing UI only. Sound, vibration and the wake lock live in AlarmRingService. */
 class AlarmActivity : Activity() {
-    private var player: MediaPlayer? = null
-    private var vibrator: Vibrator? = null
-    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
-    private val startPlayer = Runnable { startPlayerLoop() }
+    private var kind: String = AlarmScheduler.KIND_SAFETY
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,11 +26,12 @@ class AlarmActivity : Activity() {
             setTurnScreenOn(true)
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
-        val kind = intent.getStringExtra(AlarmScheduler.EXTRA_KIND) ?: AlarmScheduler.KIND_SAFETY
+        kind = intent.getStringExtra(AlarmScheduler.EXTRA_KIND) ?: AlarmScheduler.KIND_SAFETY
         val label = intent.getStringExtra(AlarmScheduler.EXTRA_LABEL) ?: "起床时间到了"
         val target = intent.getLongExtra(AlarmScheduler.EXTRA_TARGET, System.currentTimeMillis())
+        // If the service was killed (e.g. opened from a leftover notification), start it again.
+        runCatching { AlarmRingService.start(this, kind, label, target) }
         setContentView(buildView(kind, label, target))
-        startRinging()
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -83,6 +73,7 @@ class AlarmActivity : Activity() {
         val tagText = when (kind) {
             AlarmScheduler.KIND_DIRECT -> "手机直接闹钟"
             AlarmScheduler.KIND_SNOOZE -> "再睡 10 分钟"
+            AlarmScheduler.KIND_TEST_RING -> "测试闹钟"
             else -> "最晚起床保底闹钟"
         }
         box.addView(pill("睡够闹钟 · $tagText", Color.parseColor("#33FFFFFF"), Color.parseColor("#E9D5FF")))
@@ -104,8 +95,11 @@ class AlarmActivity : Activity() {
             setPadding(0, dp(10), 0, 0)
         })
         box.addView(TextView(this).apply {
-            text = if (kind == AlarmScheduler.KIND_DIRECT) "手环闹钟没写成，手机在目标时间直接叫你。"
-            else "到点了。起床后点下面按钮关闭铃声。"
+            text = when (kind) {
+                AlarmScheduler.KIND_DIRECT -> "手环闹钟没写成，手机在目标时间直接叫你。"
+                AlarmScheduler.KIND_TEST_RING -> "这是一次闹钟自检，能看到这页、听到铃声说明响铃链路正常。"
+                else -> "到点了。起床后点下面按钮关闭铃声。"
+            }
             setTextColor(Color.parseColor("#B8B5C9"))
             textSize = 14f
             gravity = Gravity.CENTER
@@ -118,63 +112,23 @@ class AlarmActivity : Activity() {
         box.addView(dismiss, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(60)))
         dismiss.setOnClickListener { dismissAlarm() }
 
-        val snooze = actionButton("再睡 10 分钟", Color.TRANSPARENT, Color.WHITE, Color.parseColor("#66FFFFFF"))
-        box.addView(snooze, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(54)).apply { topMargin = dp(12) })
-        snooze.setOnClickListener { snoozeAlarm(label) }
+        if (kind != AlarmScheduler.KIND_TEST_RING) {
+            val snooze = actionButton("再睡 10 分钟", Color.TRANSPARENT, Color.WHITE, Color.parseColor("#66FFFFFF"))
+            box.addView(snooze, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(54)).apply { topMargin = dp(12) })
+            snooze.setOnClickListener { snoozeAlarm(label) }
+        }
         return root
     }
 
-    private fun startRinging() {
-        // Vibrate immediately. The notification channel already played one alarm sound; wait a
-        // moment so the looping player takes over instead of doubling the first seconds.
-        runCatching {
-            val vib = if (Build.VERSION.SDK_INT >= 31) {
-                getSystemService(VibratorManager::class.java)?.defaultVibrator
-            } else {
-                @Suppress("DEPRECATION") getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-            }
-            vib?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 700, 500, 700, 500, 1200), 0))
-            vibrator = vib
-        }
-        handler.removeCallbacks(startPlayer)
-        handler.postDelayed(startPlayer, 2_200)
-    }
-
-    private fun startPlayerLoop() {
-        if (isFinishing || isDestroyed) return
-        runCatching {
-            val am = getSystemService(AudioManager::class.java)
-            am?.setStreamVolume(AudioManager.STREAM_ALARM, am.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0)
-            val player = MediaPlayer()
-            player.setAudioAttributes(
-                AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
-            )
-            player.setDataSource(this, RingtoneUri.defaultAlarmUri(this))
-            player.isLooping = true
-            player.prepare()
-            player.start()
-            this.player = player
-        }
-    }
-
-    private fun stopRinging() {
-        handler.removeCallbacks(startPlayer)
-        runCatching { player?.stop() }
-        runCatching { player?.release() }
-        player = null
-        runCatching { vibrator?.cancel() }
-        vibrator = null
-        runCatching { getSystemService(NotificationManager::class.java)?.cancel(AlarmScheduler.NOTIF_ALARM) }
-    }
-
     private fun dismissAlarm() {
-        stopRinging()
-        SleepWakeService.requestStop(this)
+        AlarmRingService.stop(this)
+        // A self-test ring must never cancel tonight's real session or safety alarm.
+        if (kind != AlarmScheduler.KIND_TEST_RING) SleepWakeService.requestStop(this)
         finish()
     }
 
     private fun snoozeAlarm(label: String) {
-        stopRinging()
+        AlarmRingService.stop(this)
         val at = System.currentTimeMillis() + 10 * 60_000L
         if (AlarmScheduler.canScheduleExact(this)) {
             runCatching {
@@ -184,10 +138,5 @@ class AlarmActivity : Activity() {
             android.widget.Toast.makeText(this, "没有精确闹钟权限，贪睡未设定", android.widget.Toast.LENGTH_LONG).show()
         }
         finish()
-    }
-
-    override fun onDestroy() {
-        stopRinging()
-        super.onDestroy()
     }
 }

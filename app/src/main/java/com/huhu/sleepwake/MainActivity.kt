@@ -94,7 +94,7 @@ class MainActivity : Activity() {
         super.onResume()
         resumed = true
         autoFinishStale()
-        AutoArm.scheduleNext(this)
+        AutoArm.catchUpOrSchedule(this)
         render()
         ticker.post(tick)
     }
@@ -160,6 +160,9 @@ class MainActivity : Activity() {
         left.addView(space(6))
         left.addView(title("睡够闹钟", 29f, Palette.text))
         r.addView(left, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val selfTest = button("自检", compact = true)
+        selfTest.setOnClickListener { runAlarmSelfTest() }
+        r.addView(selfTest, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) })
         tvPermBtn = button("权限", compact = true)
         tvPermBtn.setOnClickListener { openGuide() }
         val help = button("说明", compact = true)
@@ -433,9 +436,9 @@ class MainActivity : Activity() {
         val turnOn = !AppState.config.value.autoNightly
         updateConfig { it.copy(autoNightly = turnOn) }
         if (turnOn) {
-            AutoArm.scheduleNext(this)
+            val armedNow = AutoArm.catchUpOrSchedule(this)
             AppState.log("每晚自动已开启：每天 ${AutoArm.clock(AppState.config.value)} 自动安排")
-            toast("已开启：每天 ${AutoArm.clock(AppState.config.value)} 自动安排，不用每天点")
+            toast(if (armedNow) "已开启，今晚已自动排好" else "已开启：每天 ${AutoArm.clock(AppState.config.value)} 自动安排，不用每天点")
         } else {
             AutoArm.cancel(this)
             AppState.log("每晚自动已关闭")
@@ -445,6 +448,14 @@ class MainActivity : Activity() {
 
     private fun openGuide() {
         startActivity(Intent(this, PermissionGuideActivity::class.java))
+    }
+
+    private fun runAlarmSelfTest() {
+        if (AlarmSelfTest.start(this)) {
+            toast("30 秒后触发后台广播，约 1 分 30 秒后响铃；请熄屏等待")
+        } else {
+            toast("自检预约失败：请先允许精确闹钟和通知")
+        }
     }
 
     // ------------------------------------------------------------------ dialogs
@@ -505,9 +516,10 @@ class MainActivity : Activity() {
             box.addView(space(14))
         }
         section("怎么用", "1. “每晚自动”开启后，每天会在最早检测前 30 分钟自动排好，不需要每天点“开始今晚”。\n2. 想跳过某晚：在检测开始前打开 App 点“结束今晚”，或临时关掉“每晚自动”。\n3. 到最早检测时间后熄屏、别放音乐、别动手机，连续安静 10 分钟确认入睡。\n4. 确认后自动写手环闹钟并退出；手环到点震动，最晚时间手机保底。手环写入失败时自动改成手机在目标时间直接响。")
-        section("后台和通知", "不需要整晚后台。只有最早时间之后检测的 10–20 分钟会运行服务并写手环；写完即退出。\n检测期间的通知已静音、不振动、锁屏隐藏；Android 不允许前台服务完全没有通知。")
+        section("后台和通知", "不需要整晚后台。只有最早时间之后检测的 10–20 分钟会运行服务并写手环；写完即退出。\n检测期间的通知已静音、不振动、锁屏隐藏；Android 不允许前台服务完全没有通知。\n响铃时通知栏直接有“再睡 10 分钟”和“我醒了，关闭”，不用进 App 就能关掉；点通知只是打开同一个界面。")
         section("误差", "相对放下手机的时刻约晚 0–1.2 分钟（5 秒采样 + 分钟向上取整）。\n真正误差取决于放下手机后多久睡着：默认按 +10 分钟估算，可在“确认 / 延迟”里改。")
-        section("限制", "• 熄屏放床头、你在床上看书不动，也会被当成安静。\n• 亮屏、放音乐、明显移动会让确认清零重来。\n• 小米运动健康占用蓝牙时手环会写失败，自动退回手机直接响。\n• 第一晚请另留一个普通闹钟。0.2.1 还没有真机整晚验证。")
+        section("自检", "右上角“自检”：30 秒后由系统闹钟触发后台广播（和每晚自动同一通道），随后后台连手环写入一个真实的测试闹钟，并在同一分钟让手机也响一次（和手机保底同一通道）。约 2–3 分钟后手环和手机同时提醒，不用睡觉、不用等熄屏 10 分钟，也不影响今晚已排的会话。铃声和震动由响铃服务直接循环播放，即使系统不弹全屏页、手机处于静音模式也会响。")
+        section("限制", "• 熄屏放床头、你在床上看书不动，也会被当成安静。\n• 亮屏、放音乐、明显移动会让确认清零重来。\n• 小米运动健康占用蓝牙时手环会写失败，自动退回手机直接响。\n• 第一晚请另留一个普通闹钟。0.3.5 还没有真机整晚验证。")
 
         val logHeader = row()
         logHeader.addView(label("运行日志", 12.5f, Palette.gold, bold = true))
@@ -553,14 +565,18 @@ class MainActivity : Activity() {
 
     private fun pickEarliestTime() {
         val cfg = AppState.config.value
-        TimePickerDialog(this, { _, h, m -> updateConfig { it.copy(earliestHour = h, earliestMinute = m) } },
-            cfg.earliestHour, cfg.earliestMinute, true).show()
+        TimePickerDialog(this, { _, h, m ->
+            updateConfig { it.copy(earliestHour = h, earliestMinute = m) }
+            AutoArm.catchUpOrSchedule(this)
+        }, cfg.earliestHour, cfg.earliestMinute, true).show()
     }
 
     private fun pickLatestTime() {
         val cfg = AppState.config.value
-        TimePickerDialog(this, { _, h, m -> updateConfig { it.copy(latestHour = h, latestMinute = m) } },
-            cfg.latestHour, cfg.latestMinute, true).show()
+        TimePickerDialog(this, { _, h, m ->
+            updateConfig { it.copy(latestHour = h, latestMinute = m) }
+            AutoArm.catchUpOrSchedule(this)
+        }, cfg.latestHour, cfg.latestMinute, true).show()
     }
 
     private fun ensurePermissions(action: () -> Unit) {
@@ -701,6 +717,7 @@ class MainActivity : Activity() {
                 runCatching {
                     PairingStore.saveManual(this, mac.text.toString(), key.text.toString())
                     AppState.refreshPairing(this)
+                    AutoArm.catchUpOrSchedule(this)
                     AppState.log("已手动保存配对资料：${AppState.band.value.address}")
                     toast("配对资料已保存")
                     dialog.dismiss()
@@ -722,6 +739,7 @@ class MainActivity : Activity() {
             .setPositiveButton("清除") { _, _ ->
                 PairingStore.clear(this)
                 AppState.refreshPairing(this)
+                AutoArm.cancel(this)
                 AppState.setBand(AppState.band.value.copy(connected = false, connection = "未连接", battery = null, model = "", firmware = ""))
                 AppState.log("已清除本机保存的配对资料")
             }

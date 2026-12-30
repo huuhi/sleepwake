@@ -34,7 +34,8 @@ class SleepWakeService : Service() {
         const val ACTION_STOP = "com.huhu.sleepwake.STOP"
         const val ACTION_TEST = "com.huhu.sleepwake.TEST"
         const val ACTION_DETECT = "com.huhu.sleepwake.DETECT"
-        const val ACTION_AUTO_ARM = "com.huhu.sleepwake.AUTO_ARM"
+        const val ACTION_TEST_BAND = "com.huhu.sleepwake.TEST_BAND"
+        private const val EXTRA_TEST_AT = "test_at"
         private const val CHANNEL_SERVICE = "sleepwake_service_v2"
         private const val NOTIF_SERVICE = 1001
 
@@ -46,15 +47,20 @@ class SleepWakeService : Service() {
             ctx.startForegroundService(Intent(ctx, SleepWakeService::class.java).setAction(ACTION_DETECT))
         }
 
-        fun startAutoArm(ctx: Context) {
-            ctx.startForegroundService(Intent(ctx, SleepWakeService::class.java).setAction(ACTION_AUTO_ARM))
-        }
-
         fun test(ctx: Context) {
             ctx.startForegroundService(Intent(ctx, SleepWakeService::class.java).setAction(ACTION_TEST))
         }
 
+        fun startTestBand(ctx: Context, ringAt: Long) {
+            ctx.startForegroundService(
+                Intent(ctx, SleepWakeService::class.java)
+                    .setAction(ACTION_TEST_BAND)
+                    .putExtra(EXTRA_TEST_AT, ringAt)
+            )
+        }
+
         fun requestStop(ctx: Context) {
+            AlarmRingService.stop(ctx)
             val i = Intent(ctx, SleepWakeService::class.java).setAction(ACTION_STOP)
             runCatching { ctx.startService(i) }.onFailure {
                 AppState.init(ctx)
@@ -100,11 +106,6 @@ class SleepWakeService : Service() {
                 mainJob?.cancel()
                 mainJob = scope.launch { beginSession(fromAuto = false) }
             }
-            ACTION_AUTO_ARM -> {
-                promote("自动安排今晚…")
-                mainJob?.cancel()
-                mainJob = scope.launch { autoArmSession() }
-            }
             ACTION_DETECT -> {
                 promote("正在检测入睡…")
                 mainJob?.cancel()
@@ -119,6 +120,12 @@ class SleepWakeService : Service() {
                 promote("正在测试手环连接…")
                 mainJob?.cancel()
                 mainJob = scope.launch { testConnection() }
+            }
+            ACTION_TEST_BAND -> {
+                promote("正在写手环测试闹钟…")
+                mainJob?.cancel()
+                val at = intent.getLongExtra(EXTRA_TEST_AT, 0L)
+                mainJob = scope.launch { testBandAlarm(at) }
             }
             ACTION_STOP -> {
                 val previous = mainJob
@@ -212,92 +219,14 @@ class SleepWakeService : Service() {
 
     // ------------------------------------------------------------------ arm tonight
 
-    /** Entry point for the nightly 30-min-before-earliest alarm. */
-    private suspend fun autoArmSession() {
-        val cfg = AppState.config.value
-        if (!cfg.autoNightly) {
-            AppState.log("每晚自动已关闭，跳过")
-            AutoArm.cancel(this)
-            stopSelfSafely()
-            return
-        }
-        val now = System.currentTimeMillis()
-        if (AutoArm.isActiveSession(AppState.session.value, now)) {
-            AppState.log("每晚自动：今晚已经安排过，跳过")
-            AutoArm.scheduleNext(this)
-            stopSelfSafely()
-            return
-        }
-        AppState.log("每晚自动：开始安排今晚")
-        beginSession(fromAuto = true)
-    }
-
+    /** Manual "开始今晚": schedule tonight, then start detection right away if the window is open. */
     private suspend fun beginSession(fromAuto: Boolean) {
-        val cfg = AppState.config.value
-        val now = System.currentTimeMillis()
-        if (!AlarmScheduler.canScheduleExact(this)) {
-            failStart("系统未允许精确闹钟，请先在系统设置里允许“闹钟和提醒”")
-            return
-        }
-        val pairing = PairingStore.load(this)
-        if (pairing == null) {
-            failStart("还没有导入手环配对资料")
-            return
-        }
-        pairing.key.fill(0)
-        val minUseful = (cfg.durationMin + cfg.latencyMin) * 60_000L
-        val w = TimeLogic.computeWindow(
-            now, cfg.earliestHour, cfg.earliestMinute, cfg.latestHour, cfg.latestMinute, minUseful
-        )
-        AlarmScheduler.cancel(this, AlarmScheduler.REQ_DETECT)
-        AlarmScheduler.cancel(this, AlarmScheduler.REQ_DIRECT)
-        AlarmScheduler.cancel(this, AlarmScheduler.REQ_SNOOZE)
-        val safetyOk = runCatching {
-            AlarmScheduler.schedule(
-                this, AlarmScheduler.REQ_SAFETY, w.latestWakeAt, AlarmScheduler.KIND_SAFETY,
-                "最晚起床时间 ${TimeLogic.formatClock(w.latestWakeAt)} 到了（保底）"
-            )
-        }.isSuccess
-        if (!safetyOk) {
-            failStart("手机保底闹钟设定失败，请检查“闹钟和提醒”权限后重试")
-            return
-        }
-        val snap = SessionSnapshot(
-            running = true, phase = Phase.WAITING, armedAt = now, detectStartAt = w.detectStartAt,
-            latestWakeAt = w.latestWakeAt, durationMin = cfg.durationMin, confirmMin = cfg.confirmMin,
-            latencyMin = cfg.latencyMin, safetyScheduled = true,
-        )
-        val useful = w.latestWakeAt - w.detectStartAt >= minUseful
-        if (!useful) {
-            AppState.saveSession(
-                snap.copy(
-                    running = false, phase = Phase.DONE, finishedAt = now,
-                    endNote = "时间窗不够睡满 ${StatusText.formatHours(cfg.durationMin)}，只设了 ${TimeLogic.formatClock(w.latestWakeAt)} 的保底闹钟",
-                )
-            )
-            AppState.log("时间窗不足：${TimeLogic.formatClock(w.detectStartAt)}–${TimeLogic.formatClock(w.latestWakeAt)} 装不下 ${StatusText.formatHours(cfg.durationMin)}，不再检测；保底 ${TimeLogic.formatClock(w.latestWakeAt)}")
-            AppState.log("手机保底闹钟已设：${TimeLogic.formatDateTime(w.latestWakeAt)}")
-            AutoArm.scheduleNext(this, skipUpcoming = !fromAuto)
-            updateNotification()
-            stopSelfSafely()
-            return
-        }
-        AppState.saveSession(snap)
-        AutoArm.scheduleNext(this, skipUpcoming = !fromAuto)
-        AppState.log("手机保底闹钟已设：${TimeLogic.formatDateTime(w.latestWakeAt)}")
-        if (w.detectStartAt > now + 2_000) {
-            val ok = runCatching { AlarmScheduler.scheduleDetectionStart(this, w.detectStartAt) }.isSuccess
-            if (!ok) {
-                AlarmScheduler.cancel(this, AlarmScheduler.REQ_SAFETY)
-                failStart("无法安排开始检测的闹钟，请检查“闹钟和提醒”权限")
-                return
+        when (Nightly.arm(this, fromAuto)) {
+            is ArmResult.DetectNow -> beginDetection()
+            is ArmResult.Armed, is ArmResult.Failed -> {
+                updateNotification()
+                stopSelfSafely()
             }
-            AppState.log("已安排：${TimeLogic.formatDateTime(w.detectStartAt)} 开始检测；现在不需要后台运行")
-            updateNotification()
-            stopSelfSafely()
-        } else {
-            AppState.log("现在就在可检测时段内，立即开始检测")
-            beginDetection()
         }
     }
 
@@ -493,6 +422,7 @@ class SleepWakeService : Service() {
 
     private suspend fun stopSessionCleanup() {
         val snap = AppState.session.value
+        AlarmRingService.stop(this)
         AlarmScheduler.cancel(this, AlarmScheduler.REQ_DETECT)
         AlarmScheduler.cancel(this, AlarmScheduler.REQ_SAFETY)
         AlarmScheduler.cancel(this, AlarmScheduler.REQ_DIRECT)
@@ -521,6 +451,7 @@ class SleepWakeService : Service() {
             AppState.log("已结束今晚会话")
         }
         // Ended before the next auto-arm time -> do not immediately re-arm for the same night.
+        AutoArm.skipNight(this, snap.latestWakeAt)
         AutoArm.scheduleNext(this, skipUpcoming = true)
     }
 
@@ -551,11 +482,24 @@ class SleepWakeService : Service() {
         }
     }
 
-    private fun failStart(message: String) {
-        AppState.log("启动失败：$message")
-        AppState.saveSession(SessionSnapshot(running = false, phase = Phase.ERROR, finishedAt = System.currentTimeMillis(), endNote = message))
-        AutoArm.scheduleNext(this)
-        updateNotification()
+    /** Self-test: write a real one-shot band alarm for [ringAt] without touching tonight's session. */
+    private suspend fun testBandAlarm(ringAt: Long) {
+        if (ringAt <= 0L) {
+            stopSelfSafely()
+            return
+        }
+        val clock = TimeLogic.formatClock(ringAt)
+        if (PairingStore.summary(this) == null) {
+            AppState.log("闹钟自检：尚未配对，跳过手环测试（$clock 只测手机响铃）")
+            stopSelfSafely()
+            return
+        }
+        val (scheduled, error) = tryScheduleBand(ringAt)
+        if (scheduled != null) {
+            AppState.log("闹钟自检：手环测试闹钟已写入（$clock）：${scheduled.detail}")
+        } else {
+            AppState.log("闹钟自检：手环测试闹钟写入失败：${error ?: "未知原因"}（$clock 只测手机响铃）")
+        }
         stopSelfSafely()
     }
 

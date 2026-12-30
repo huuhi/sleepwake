@@ -7,7 +7,14 @@ import android.content.Intent
 /** Exact alarms do not survive a reboot; restore tonight's pending work and the nightly auto-arm chain. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        when (intent.action) {
+            Intent.ACTION_BOOT_COMPLETED,
+            "android.intent.action.QUICKBOOT_POWERON",
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED -> Unit
+            else -> return
+        }
         AppState.init(context)
         val now = System.currentTimeMillis()
         val s = AppState.session.value
@@ -36,6 +43,6 @@ class BootReceiver : BroadcastReceiver() {
                 }
             }
         }
-        AutoArm.scheduleNext(context)
+        AutoArm.catchUpOrSchedule(context)
     }
 }

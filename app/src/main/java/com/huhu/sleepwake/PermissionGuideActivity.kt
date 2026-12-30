@@ -1,6 +1,7 @@
 package com.huhu.sleepwake
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -19,6 +20,7 @@ class PermissionGuideActivity : Activity() {
     private lateinit var tvSub: TextView
     private lateinit var listBox: LinearLayout
     private lateinit var btnAction: TextView
+    private var awaitingManualConfirm = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -32,6 +34,20 @@ class PermissionGuideActivity : Activity() {
     override fun onResume() {
         super.onResume()
         render()
+        if (awaitingManualConfirm) {
+            awaitingManualConfirm = false
+            // Do not trust a tap: ask the user to confirm the ColorOS switches really are on.
+            AlertDialog.Builder(this)
+                .setTitle("系统设置里打开了吗？")
+                .setMessage("在应用详情里确认三件事：\n1. 权限管理 → 后台弹出界面：允许\n2. 耗电管理 → 自启动：允许\n3. 耗电管理 → 允许完全后台行为\n\n都打开后再点“都打开了”。")
+                .setPositiveButton("都打开了") { _, _ ->
+                    PermissionGuide.setManualDone(this, true)
+                    render()
+                }
+                .setNegativeButton("还没") { _, _ -> render() }
+                .setCancelable(false)
+                .show()
+        }
     }
 
     private fun buildRoot(): View {
@@ -76,6 +92,9 @@ class PermissionGuideActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(10), dp(20), baseBottom)
         }
+        val selfTest = button("运行闹钟自检（约 2–3 分钟后手环+手机提醒）")
+        selfTest.setOnClickListener { runSelfTest() }
+        bottom.addView(selfTest, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(46)).apply { bottomMargin = dp(10) })
         btnAction = button("", primary = true)
         btnAction.textSize = 17f
         btnAction.setOnClickListener { goNext() }
@@ -132,7 +151,9 @@ class PermissionGuideActivity : Activity() {
 
         btnAction.text = when {
             pending == 0 -> "完成，返回"
-            items.any { (it.step == GuideStep.NEARBY || it.step == GuideStep.NOTIFY) && it.status == GuideStatus.MISSING } -> "允许附近设备 / 通知"
+            items.any { (it.step == GuideStep.NEARBY || it.step == GuideStep.NOTIFY) && it.status == GuideStatus.MISSING } ->
+                if (PermissionGuide.runtimePermissionsToRequest(this).isNotEmpty()) "允许附近设备 / 通知"
+                else "去开启通知 / 起床闹钟渠道"
             items.any { it.step == GuideStep.BATTERY && it.status == GuideStatus.MISSING } -> "允许忽略电池优化"
             items.any { it.step == GuideStep.EXACT && it.status == GuideStatus.MISSING } -> "允许精确闹钟"
             items.any { it.step == GuideStep.FULLSCREEN && it.status == GuideStatus.MISSING } -> "允许全屏闹钟通知"
@@ -155,15 +176,33 @@ class PermissionGuideActivity : Activity() {
         }
         val next = items.firstOrNull { it.status != GuideStatus.OK } ?: run { finish(); return }
         when (next.step) {
+            GuideStep.NOTIFY -> {
+                if (!PermissionGuide.notificationsEnabled(this)) {
+                    if (!PermissionGuide.openNotifySettings(this)) toast("请到系统设置里开启通知")
+                } else if (!PermissionGuide.alarmChannelEnabled(this)) {
+                    if (!PermissionGuide.openAlarmChannel(this)) toast("请到通知设置里开启“起床闹钟”渠道")
+                } else {
+                    toast("请重新允许通知权限")
+                }
+            }
             GuideStep.BATTERY -> if (!PermissionGuide.openBattery(this)) toast("没有找到电池优化设置，请到应用详情手动允许")
             GuideStep.EXACT -> if (!PermissionGuide.openExact(this)) toast("没有找到闹钟权限页，请到应用详情手动允许")
             GuideStep.FULLSCREEN -> if (!PermissionGuide.openFullScreen(this)) toast("没有找到全屏通知页，请到应用详情手动允许")
             GuideStep.MANUAL -> {
-                PermissionGuide.setManualDone(this, true)
-                if (!PermissionGuide.openAppDetails(this)) toast("请手动打开系统应用设置")
+                awaitingManualConfirm = true
+                if (!PermissionGuide.openAppDetails(this)) {
+                    awaitingManualConfirm = false
+                    toast("请手动打开系统应用设置")
+                }
             }
             else -> Unit
         }
+        render()
+    }
+
+    private fun runSelfTest() {
+        val ok = AlarmSelfTest.start(this)
+        toast(if (ok) "已预约：30 秒后后台触发，约 2–3 分钟后手环和手机同时提醒，可熄屏等待" else "预约失败：请先允许精确闹钟")
         render()
     }
 
